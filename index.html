@@ -389,14 +389,13 @@
       }
 
       function renderSim(t) {
-        const S = SIM, R = S * 0.272, cx = S * 0.5;
+        const S = SIM, R = S * 0.295, cx = S * 0.5;
         const bloomG = easeInOutCubic(clamp(t / 2.05));
         const dissolveP = smootherstep(3.25, 4.3, t);
         const morphG = easeInOutCubic(clamp((t - 3.55) / 2.8));
         const lockP = smootherstep(6.18, 6.4, t);
-        const burstT = Math.max(0, t - 6.35);
         const yShift = -0.1 * (1 - morphG) + 0.06 * (1 - easeOutCubic(clamp(t / 1.7))) + 0.01 * Math.sin(t * 1.55) * (1 - morphG * 0.5);
-        const cy = S * 0.455 + yShift * R;
+        const cy = S * 0.50 + yShift * R;
 
         octx.fillStyle = "#05060a";
         octx.fillRect(0, 0, S, S);
@@ -592,16 +591,6 @@
           octx.restore();
         }
 
-        if (burstT > 0 && burstT < 1.45) {
-          const p = easeOutCubic(burstT / 1.45);
-          const rr = R * (1.0 + 0.72 * p);
-          octx.strokeStyle = `rgba(255, 148, 42, ${Math.pow(1 - p, 1.5)})`;
-          octx.lineWidth = Math.max(1.6, 5 * (1 - p));
-          octx.beginPath();
-          octx.arc(cx, cy, rr, 0, Math.PI * 2);
-          octx.stroke();
-        }
-
         sctx.drawImage(off, 0, 0, COLS, ROWS);
         return sctx.getImageData(0, 0, COLS, ROWS).data;
       }
@@ -621,8 +610,9 @@
         const morphG = easeInOutCubic(clamp((t - 3.55) / 2.8));
         const flickerSpd = 1 + 2.4 * Math.sin(Math.PI * morphG);
         const lockP = smootherstep(5.9, 6.7, t);
+        const rainFade = 1 - smootherstep(5.95, 6.7, t);
         const post = smoothstep(4.2, 6.8, t);
-        const cxC = COLS * 0.5, cyC = ROWS * 0.455, rC = COLS * 0.272;
+        const cxC = COLS * 0.5, cyC = ROWS * 0.50, rC = COLS * 0.295;
 
         for (let r = 0; r < ROWS; r++) {
           const py = (r + 0.5) * ch;
@@ -638,12 +628,11 @@
               const dist = (head - r + ROWS + 14) % (ROWS + 14);
               const trail = Math.pow(clamp(1 - dist / colTrail[c]), 2.2);
               const headGlow = Math.exp(-Math.pow(dist / 1.15, 2));
-              let rm = (trail * 0.58 + headGlow * 0.92) * colActive[c];
-              if (t > 6.5 && r > ROWS * 0.77 && Math.abs(c - cxC) < COLS * 0.42) rm *= 0.1;
-              const amb = 0.06 + 0.04 * Math.sin(t * 1.4 + cellHash[idx] * 0.01);
-              const br = (48 + 90 * rm + 75 * headGlow) * (0.55 + 0.45 * post) * (amb + rm);
-              const bg = (28 + 44 * rm + 50 * headGlow) * (0.70 - 0.15 * post) * (amb + rm);
-              const bb = (14 + 16 * rm + 24 * headGlow) * (0.65 + 0.35 * post) * (amb + rm);
+              const rm = (trail * 0.58 + headGlow * 0.92) * colActive[c] * rainFade;
+              const amb = (0.06 + 0.04 * Math.sin(t * 1.4 + cellHash[idx] * 0.01)) * rainFade;
+              const br = (48 + 90 * rm + 75 * headGlow * rainFade) * (0.55 + 0.45 * post) * (amb + rm);
+              const bg = (28 + 44 * rm + 50 * headGlow * rainFade) * (0.70 - 0.15 * post) * (amb + rm);
+              const bb = (14 + 16 * rm + 24 * headGlow * rainFade) * (0.65 + 0.35 * post) * (amb + rm);
 
               outR = br * (1 - fgW * 0.92) + Math.min(255, R * 1.32) * fgW;
               outG = bg * (1 - fgW * 0.92) + Math.min(255, G * 1.32) * fgW;
@@ -668,40 +657,6 @@
 
             ctx.fillStyle = `rgb(${outR | 0},${outG | 0},${outB | 0})`;
             ctx.fillText(bit ? "1" : "0", (c + 0.5) * cw, py);
-          }
-        }
-
-        const rev = smootherstep(6.65, 7.75, t);
-        if (rev > 0.01) {
-          const word = "MONERO";
-          const slide = (1 - easeOutCubic(rev)) * 16;
-          const ty = H * 0.835 + slide;
-          ctx.font = `700 ${Math.round(W * 0.052)}px Consolas, "Courier New", monospace`;
-          const step = W * 0.062;
-          const startX = W * 0.5 - ((word.length - 1) * step) / 2;
-          for (let i = 0; i < word.length; i++) {
-            const locked = clamp((t - (6.75 + i * 0.12)) / 0.45) >= 1;
-            const chOut = locked ? word[i] : (((Math.floor(t * 22) + i * 7) % 2) ? "1" : "0");
-            ctx.fillStyle = locked ? `rgba(255,255,255,${rev})` : `rgba(255,126,28,${rev})`;
-            ctx.fillText(chOut, startX + i * step, ty);
-          }
-
-          const lp = smootherstep(6.95, 7.95, t);
-          if (lp > 0.01) {
-            const hl = W * 0.24 * easeOutCubic(lp);
-            ctx.strokeStyle = `rgba(255,102,0,${lp})`;
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(W * 0.5 - hl, ty + 24);
-            ctx.lineTo(W * 0.5 + hl, ty + 24);
-            ctx.stroke();
-          }
-
-          const sp = smootherstep(7.25, 8.2, t);
-          if (sp > 0.01) {
-            ctx.font = `400 ${Math.round(W * 0.022)}px Consolas, "Courier New", monospace`;
-            ctx.fillStyle = `rgba(210,216,228,${sp * 0.9})`;
-            ctx.fillText("01011000 01001101 01010010  •  XMR PRIVATE CURRENCY", W * 0.5, ty + 46);
           }
         }
 

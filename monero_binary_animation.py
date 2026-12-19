@@ -112,8 +112,8 @@ class BinarySceneAssets:
 
         # Normalized coordinates per cell relative to emblem center
         cx_c = self.cols * 0.5
-        cy_c = self.rows * 0.455
-        r_c = self.cols * 0.272
+        cy_c = self.rows * 0.50
+        r_c = self.cols * 0.295
         self.cell_nx = (cc - cx_c) / max(r_c, 1.0)
         self.cell_ny = (rr - cy_c) / max(r_c, 1.0)
         self.cell_nr = np.hypot(self.cell_nx, self.cell_ny)
@@ -187,15 +187,7 @@ def sample_scene_to_binary_grid(
     rows, cols = b_assets.rows, b_assets.cols
 
     # 1. Render the full detailed botanical flower -> Monero morph frame at sim_size
-    #    (skip typography inside the raw sim render because we render ultra-crisp binary title cleanly)
-    raw = base.render_frame(b_assets.sim, min(t, 6.60) if t > 6.60 else t)
-    # Wait: after t=6.60s we still want the animated shockwave, sparks, studio sheen & levitation!
-    # So render normally at t, and mask out only the tiny sim typography band (rows below 0.77*H)
-    if t > 6.60:
-        raw = base.render_frame(b_assets.sim, t)
-        cut_y = int(b_assets.sim_size * 0.775)
-        # Replace bottom typography strip with clean dark background so we draw razor-sharp binary text instead
-        raw[cut_y:, :, :] = np.clip(b_assets.sim.bg_base[cut_y:, :, :], 0, 255).astype(np.uint8)
+    raw = base.render_frame(b_assets.sim, t)
 
     # Downsample smoothly to (cols, rows) using LANCZOS area sampling
     grid_rgb = np.asarray(
@@ -218,24 +210,19 @@ def sample_scene_to_binary_grid(
     # razor-sharp instead of turning the soft background aura into fuzzy outer digits!
     fg_weight = np.clip((diff_max - 38.0) / 36.0, 0.0, 1.0)
 
-    # 3. Matrix-style falling binary rain in the dark background!
+    # 3. Matrix-style falling binary rain in the dark background (fades out cleanly once Monero icon locks!)
     morph_p = base.ease_in_out_cubic(base.clamp((t - 3.55) / 2.80))
-    burst_t = max(0.0, t - 6.35)
+    rain_fade = 1.0 - base.smootherstep(5.95, 6.70, t)
     head_y = (b_assets.col_phase + t * b_assets.col_speed) % (rows + 18.0) - 6.0
     dist_behind = (head_y - b_assets.rr) % (rows + 18.0)
     rain_trail = np.clip(1.0 - dist_behind / b_assets.col_trail, 0.0, 1.0) ** 2.2
     rain_head = np.exp(-((dist_behind / 1.15) ** 2))
-    rain_mask = (rain_trail * 0.60 + rain_head * 0.90) * b_assets.col_active
+    rain_mask = (rain_trail * 0.60 + rain_head * 0.90) * b_assets.col_active * rain_fade
 
-    # Subtle ambient dim binary field so empty dark space feels alive without competing with logo
-    ambient_dim = 0.07 + 0.05 * np.sin(t * 1.4 + b_assets.cell_hash * 0.01)
+    # Subtle ambient dim binary field (also fades to pure dark backdrop on Monero icon)
+    ambient_dim = (0.07 + 0.05 * np.sin(t * 1.4 + b_assets.cell_hash * 0.01)) * rain_fade
 
-    # Dim background rain inside the lower typography band after t=6.5s so title stays ultra-clean
-    if t > 6.5:
-        typo_clear = (b_assets.rr > rows * 0.76) & (np.abs(b_assets.cc - cols * 0.5) < cols * 0.42)
-        rain_mask = np.where(typo_clear, rain_mask * 0.12, rain_mask)
-
-    # Rain color shifts subtly from warm amber-gold during flower bloom to Monero orange/slate after morph
+    # Rain color shifts subtly from warm amber-gold during flower bloom to Monero orange/slate during morph
     post = base.smoothstep(4.2, 6.8, t)
     rain_r = (48.0 + 88.0 * rain_mask + 76.0 * rain_head) * (0.55 + 0.45 * post)
     rain_g = (28.0 + 44.0 * rain_mask + 50.0 * rain_head) * (0.70 - 0.15 * post)
@@ -287,13 +274,8 @@ def sample_scene_to_binary_grid(
         dew_glint = (lum > 246.0) & (fg_weight > 0.8)
         bits = np.where(dew_glint, 1, bits)
 
-    # Glow weight for optical bloom pass
+    # Glow weight for optical bloom pass (clean Monero icon only, no outer shockwave)
     glow_w = np.clip((lum - 135.0) / 115.0, 0.0, 1.0) * fg_weight
-    if 0.0 < burst_t < 1.2:
-        # Boost glow along the expanding binary shockwave ring
-        ring_r = 1.0 + 0.68 * base.ease_out_cubic(min(1.0, burst_t / 1.2))
-        ring_band = np.exp(-(((b_assets.cell_nr - ring_r) / 0.09) ** 2)) * (1.0 - burst_t / 1.2)
-        glow_w = np.clip(glow_w + ring_band * 0.9, 0.0, 1.0)
 
     return cell_rgb.astype(np.float32), bits.astype(np.int32), fg_weight.astype(np.float32), glow_w.astype(np.float32)
 
@@ -318,63 +300,10 @@ def render_binary_frame(b_assets: BinarySceneAssets, t: float) -> np.ndarray:
         glyph_alpha[:, :, :, :, None] * cell_rgb[:, :, None, None, :]
     ).transpose(0, 2, 1, 3, 4).reshape(b_assets.grid_h, b_assets.grid_w, 3)
 
-    # Dark velvet-obsidian base with subtle warm glow behind center
+    # Dark velvet-obsidian base — pure clean Monero icon only (no text or divider below)
     canvas = np.full((S, S, 3), (5.0, 6.0, 10.0), dtype=np.float32)
     py, px = b_assets.pad_y, b_assets.pad_x
     canvas[py:py + b_assets.grid_h, px:px + b_assets.grid_w] += grid_img
-
-    # Crisp Binary Typography Reveal below the Monero emblem (t >= 6.65s)
-    reveal = base.smootherstep(6.65, 7.75, t)
-    if reveal > 0.01:
-        ov = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        dr = ImageDraw.Draw(ov, "RGBA")
-        cx = S * 0.5
-        base_y = S * 0.455 + (S * 0.272) * 1.24
-        slide = (1.0 - base.ease_out_cubic(reveal)) * (S * 0.024)
-
-        # Decode effect: characters scramble briefly through '0'/'1' before locking into "MONERO"!
-        target_word = "MONERO"
-        shown_chars = []
-        for idx, target_ch in enumerate(target_word):
-            char_lock = base.clamp((t - (6.75 + idx * 0.12)) / 0.45)
-            if char_lock >= 1.0:
-                shown_chars.append(target_ch)
-            else:
-                bit_ch = "1" if ((int(t * 22) + idx * 7) % 2 == 0) else "0"
-                shown_chars.append(bit_ch)
-
-        tracking = S * (0.020 + 0.010 * base.ease_out_cubic(reveal))
-        widths = [dr.textbbox((0, 0), c, font=b_assets.font_title)[2] - dr.textbbox((0, 0), c, font=b_assets.font_title)[0]
-                  for c in shown_chars]
-        tot_w = sum(widths) + tracking * (len(shown_chars) - 1)
-        cur_x = cx - tot_w * 0.5
-        ty = base_y + slide
-
-        for idx, (c, w_ch) in enumerate(zip(shown_chars, widths)):
-            is_bit = (c in ("0", "1"))
-            col_txt = (255, 138, 36, int(245 * reveal)) if is_bit else (252, 253, 255, int(252 * reveal))
-            dr.text((cur_x, ty), c, font=b_assets.font_title, fill=col_txt)
-            cur_x += w_ch + tracking
-
-        # Glowing Monero-orange accent rule + binary telemetry subtitle
-        line_p = base.smootherstep(6.95, 7.95, t)
-        if line_p > 0.01:
-            half_len = (tot_w * 0.54) * base.ease_out_cubic(line_p)
-            ly = ty + S * 0.068
-            dr.line([(cx - half_len, ly), (cx + half_len, ly)],
-                    fill=(255, 102, 0, int(235 * line_p)), width=max(2, S // 380))
-
-        sub_p = base.smootherstep(7.25, 8.20, t)
-        if sub_p > 0.01:
-            sub = "01011000 01001101 01010010  •  XMR PRIVATE CURRENCY"
-            bb = dr.textbbox((0, 0), sub, font=b_assets.font_sub)
-            sw = bb[2] - bb[0]
-            sy = ty + S * 0.086 + (1.0 - base.ease_out_cubic(sub_p)) * (S * 0.012)
-            dr.text((cx - sw * 0.5, sy), sub, font=b_assets.font_sub, fill=(210, 215, 226, int(225 * sub_p)))
-
-        ov_arr = np.asarray(ov, dtype=np.float32)
-        al = ov_arr[:, :, 3:4] / 255.0
-        canvas = canvas * (1.0 - al) + ov_arr[:, :, :3] * al
 
     # Multi-scale optical bloom around luminous 0s & 1s (makes the binary matrix truly glow!)
     bloom_grid = (
@@ -433,8 +362,8 @@ def run_terminal_animation(fps: int = 20, loop: bool = True) -> None:
     b_assets.col_active = (rng.uniform(0.0, 1.0, size=(1, cols)) < 0.65).astype(np.float32)
     rr, cc = np.mgrid[0:rows, 0:cols].astype(np.float32)
     b_assets.rr, b_assets.cc = rr, cc
-    b_assets.cell_nx = (cc - cols * 0.5) / max(cols * 0.272, 1.0)
-    b_assets.cell_ny = (rr - rows * 0.455) / max(rows * 0.272, 1.0)
+    b_assets.cell_nx = (cc - cols * 0.5) / max(cols * 0.295, 1.0)
+    b_assets.cell_ny = (rr - rows * 0.50) / max(rows * 0.295, 1.0)
     b_assets.cell_nr = np.hypot(b_assets.cell_nx, b_assets.cell_ny)
     idx_flat = (np.arange(rows * cols) % len(MONERO_ASCII_BITS)).reshape(rows, cols)
     b_assets.monero_bit_grid = MONERO_ASCII_BITS[idx_flat]

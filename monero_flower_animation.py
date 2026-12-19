@@ -720,8 +720,8 @@ class SceneAssets:
     def __init__(self, size: int):
         self.size = size
         self.cx = size * 0.5
-        self.cy = size * 0.455
-        self.r_logo = size * 0.272
+        self.cy = size * 0.50
+        self.r_logo = size * 0.295
 
         self.petals = build_all_petals()
         self.orange_master = build_monero_orange_master()
@@ -1380,8 +1380,8 @@ def render_sacred_geometry_bg(
     ov = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     dr = ImageDraw.Draw(ov, "RGBA")
 
-    # Delicate expanding halo ring during morph & faint precision ring behind final emblem
-    ring_vis = 0.25 * smoothstep(0.6, 2.2, t) + 0.75 * math.sin(math.pi * clamp(morph_p)) + 0.32 * lock_p
+    # Delicate expanding halo ring during morph; fades out completely once Monero icon locks
+    ring_vis = (0.25 * smoothstep(0.6, 2.2, t) + 0.75 * math.sin(math.pi * clamp(morph_p))) * (1.0 - lock_p)
     ring_vis = clamp(ring_vis, 0.0, 1.0)
     if ring_vis > 0.01:
         r_outer = R * (1.28 - 0.14 * smootherstep(0.0, 1.0, morph_p) + 0.015 * math.sin(t * 1.5))
@@ -1444,6 +1444,11 @@ def render_bg_particles(
     dr = ImageDraw.Draw(ov, "RGBA")
     drg = ImageDraw.Draw(gl, "RGBA")
 
+    # Fade out ambient background particles cleanly once Monero icon locks
+    bg_fade = 1.0 - smootherstep(6.05, 6.85, t)
+    if bg_fade <= 0.01:
+        return
+
     vortex = math.sin(math.pi * clamp(morph_p))
     for i in range(len(assets.p_x0)):
         spd = float(assets.p_speed[i])
@@ -1485,7 +1490,7 @@ def render_bg_particles(
         cr = 255
         cg = int(lerp(lerp(180, 228, warmth), lerp(108, 170, warmth), post))
         cb = int(lerp(lerp(52, 120, warmth), lerp(12, 65, warmth), post))
-        al_p = int(clamp((128 * depth + 48) * twinkle * typo_dim, 0, 225))
+        al_p = int(clamp((128 * depth + 48) * twinkle * typo_dim * bg_fade, 0, 225))
 
         dr.ellipse([px - rad_px, py - rad_px, px + rad_px, py + rad_px], fill=(cr, cg, cb, al_p))
         gr = rad_px * (2.2 if depth < 0.55 else 1.55)
@@ -1839,15 +1844,13 @@ def render_frame(assets: SceneAssets, t: float) -> np.ndarray:
     canvas = assets.bg_base.copy()
     glow_buf = np.zeros((S, S, 3), dtype=np.float32)
 
-    # Warm orange-amber backlight aura behind the flower & Monero emblem
+    # Warm orange-amber backlight aura during flower & morph; fades cleanly on Monero lock
     aura_strength = (
-        0.20 + 0.36 * bloom_global
-        + 0.44 * math.sin(math.pi * clamp(morph_global))
-        + 0.28 * lock_p * (0.90 + 0.10 * math.sin(t * 2.1))
+        (0.20 + 0.36 * bloom_global + 0.44 * math.sin(math.pi * clamp(morph_global))) * (1.0 - lock_p * 0.85)
     )
     aura_col = np.array([255.0, 108.0, 18.0], dtype=np.float32)
     canvas += assets.aura_wide[:, :, None] * aura_col * (0.24 * aura_strength)
-    halo_ring = 0.14 * lock_p * (0.88 + 0.12 * math.sin(t * 2.4)) + 0.22 * math.sin(math.pi * clamp(morph_global))
+    halo_ring = 0.22 * math.sin(math.pi * clamp(morph_global)) * (1.0 - lock_p)
     canvas += assets.aura_tight[:, :, None] * np.array([255.0, 122.0, 26.0], dtype=np.float32) * halo_ring
 
     # Subtle sacred-geometry orbital rings & background floating bokeh/pollen behind subject
@@ -1985,11 +1988,11 @@ def render_frame(assets: SceneAssets, t: float) -> np.ndarray:
     # --- 6. Fibonacci Phyllotaxis Floral Center & Stamens -> Welding Sparks ---
     render_flower_center_and_stamens(canvas, glow_buf, assets, t, bloom_global, morph_global, burst_t, y_shift)
 
-    # --- 7. Foreground Stem Stardust, Shockwave Ring & Crystallization Sparks ---
-    render_fg_effects(canvas, glow_buf, assets, t, dissolve_p, burst_t, y_shift)
+    # --- 7. Foreground Stem Stardust only (clean Monero icon with no extra clutter!) ---
+    if t < 5.45:
+        render_fg_effects(canvas, glow_buf, assets, t, dissolve_p, 0.0, y_shift)
 
-    # --- 8. Minimalist MONERO / XMR Typography ---
-    render_typography(canvas, glow_buf, assets, t)
+    # --- 8. Typography removed — clean iconic Monero symbol only ---
 
     # --- 9. Cinematic Multi-Scale Optical Bloom & Subtle Vignette ---
     # Also extract very bright warm highlights (> 210) into the bloom buffer
