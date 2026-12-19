@@ -337,47 +337,91 @@ def render_binary_frame(b_assets: BinarySceneAssets, t: float) -> np.ndarray:
 # Mode 1: LIVE TrueColor Terminal Player (Pure 0 and 1 in your console!)
 # =============================================================================
 
-def run_terminal_animation(fps: int = 20, loop: bool = True) -> None:
-    """Play the 0 & 1 orange flower -> Monero animation LIVE in the terminal!"""
-    enable_windows_ansi()
-    term = shutil.get_terminal_size(fallback=(100, 40))
-    # Terminal chars are roughly 2x taller than wide -> keep square visual aspect!
-    max_rows = max(24, min(46, term.lines - 3))
-    max_cols = max(48, min(110, term.columns - 2))
-    # Square aspect in terminal: cols ~ rows * 2
-    rows = min(max_rows, max_cols // 2)
-    cols = rows * 2
+def _build_terminal_assets(term_cols: int, term_rows: int) -> Tuple[BinarySceneAssets, int, int, int, int]:
+    """Build BinarySceneAssets sized for FULLSCREEN centered terminal playback."""
+    # Reserve full terminal height & width; terminal chars are ~2.05x taller than wide
+    avail_rows = max(16, term_rows)
+    avail_cols = max(32, term_cols)
 
-    # Build lightweight BinarySceneAssets sized exactly to terminal (cols, rows)
-    b_assets = BinarySceneAssets(out_size=max(cols * 8, rows * 16), cell_w=8, cell_h=16)
-    b_assets.cols = cols
-    b_assets.rows = rows
-    # Re-generate grid arrays for exact terminal shape
+    # Square visual canvas filling the ENTIRE fullscreen height (or width if narrow)
+    grid_rows = avail_rows
+    grid_cols = int(round(grid_rows * 2.05))
+    if grid_cols > avail_cols:
+        grid_cols = avail_cols
+        grid_rows = max(12, int(round(grid_cols / 2.05)))
+
+    pad_left = max(0, (avail_cols - grid_cols) // 2)
+    pad_top = max(0, (avail_rows - grid_rows) // 2)
+
+    b_assets = BinarySceneAssets(out_size=max(grid_cols * 8, grid_rows * 16), cell_w=8, cell_h=16)
+    b_assets.cols = grid_cols
+    b_assets.rows = grid_rows
+
     rng = np.random.default_rng(774209)
-    b_assets.cell_hash = rng.integers(0, 10000, size=(rows, cols), dtype=np.int32)
-    b_assets.cell_flip_rate = rng.uniform(3.5, 9.5, size=(rows, cols)).astype(np.float32)
-    b_assets.col_speed = rng.uniform(4.0, 11.0, size=(1, cols)).astype(np.float32)
-    b_assets.col_phase = rng.uniform(0.0, float(rows), size=(1, cols)).astype(np.float32)
-    b_assets.col_trail = rng.uniform(6.0, 15.0, size=(1, cols)).astype(np.float32)
-    b_assets.col_active = (rng.uniform(0.0, 1.0, size=(1, cols)) < 0.65).astype(np.float32)
-    rr, cc = np.mgrid[0:rows, 0:cols].astype(np.float32)
+    b_assets.cell_hash = rng.integers(0, 10000, size=(grid_rows, grid_cols), dtype=np.int32)
+    b_assets.cell_flip_rate = rng.uniform(3.5, 9.5, size=(grid_rows, grid_cols)).astype(np.float32)
+    b_assets.col_speed = rng.uniform(4.5, 12.0, size=(1, grid_cols)).astype(np.float32)
+    b_assets.col_phase = rng.uniform(0.0, float(grid_rows), size=(1, grid_cols)).astype(np.float32)
+    b_assets.col_trail = rng.uniform(7.0, 18.0, size=(1, grid_cols)).astype(np.float32)
+    b_assets.col_active = (rng.uniform(0.0, 1.0, size=(1, grid_cols)) < 0.68).astype(np.float32)
+
+    rr, cc = np.mgrid[0:grid_rows, 0:grid_cols].astype(np.float32)
     b_assets.rr, b_assets.cc = rr, cc
-    b_assets.cell_nx = (cc - cols * 0.5) / max(cols * 0.295, 1.0)
-    b_assets.cell_ny = (rr - rows * 0.50) / max(rows * 0.295, 1.0)
+    b_assets.cell_nx = (cc - grid_cols * 0.5) / max(grid_cols * 0.38, 1.0)
+    b_assets.cell_ny = (rr - grid_rows * 0.5) / max(grid_rows * 0.38, 1.0)
     b_assets.cell_nr = np.hypot(b_assets.cell_nx, b_assets.cell_ny)
-    idx_flat = (np.arange(rows * cols) % len(MONERO_ASCII_BITS)).reshape(rows, cols)
+    idx_flat = (np.arange(grid_rows * grid_cols) % len(MONERO_ASCII_BITS)).reshape(grid_rows, grid_cols)
     b_assets.monero_bit_grid = MONERO_ASCII_BITS[idx_flat]
-    b_assets.sim_size = 240
-    b_assets.sim = base.SceneAssets(240)
+
+    # Larger logo radius in fullscreen terminal so flower & Monero icon fill ~80% of screen height!
+    b_assets.sim_size = 280
+    b_assets.sim = base.SceneAssets(280)
+    b_assets.sim.r_logo = 280 * 0.385
+    b_assets.sim.cy = 280 * 0.50
+    b_assets.sim._build_master_monero_masks()
+
+    return b_assets, grid_rows, grid_cols, pad_left, pad_top
+
+
+def run_terminal_animation(fps: int = 20, loop: bool = True) -> None:
+    """Play the 0 & 1 orange flower -> Monero animation FULLSCREEN centered in the terminal!"""
+    enable_windows_ansi()
+    has_msvcrt = False
+    if os.name == "nt":
+        try:
+            import msvcrt
+            has_msvcrt = True
+        except ImportError:
+            pass
+
+    term = shutil.get_terminal_size(fallback=(140, 42))
+    last_term = (term.columns, term.lines)
+    b_assets, rows, cols, pad_left, pad_top = _build_terminal_assets(*last_term)
 
     out = sys.stdout
-    out.write("\x1b[2J\x1b[?25l")  # Clear screen + hide cursor
+    # Alternate screen buffer + clear + hide cursor (clean fullscreen with no scrollbars)
+    out.write("\x1b[?1049h\x1b[2J\x1b[?25l")
     out.flush()
     t0 = time.perf_counter()
     frame_dt = 1.0 / max(1, fps)
+    left_spaces = " " * pad_left
 
     try:
         while True:
+            # Allow Esc or Q to exit cleanly on Windows
+            if has_msvcrt and msvcrt.kbhit():
+                ch = msvcrt.getch()
+                if ch in (b"\x1b", b"q", b"Q", b"\x03"):
+                    break
+
+            # Automatically adapt if the user toggles F11 fullscreen or resizes the terminal!
+            cur_term = shutil.get_terminal_size(fallback=last_term)
+            if (cur_term.columns, cur_term.lines) != last_term:
+                last_term = (cur_term.columns, cur_term.lines)
+                b_assets, rows, cols, pad_left, pad_top = _build_terminal_assets(*last_term)
+                left_spaces = " " * pad_left
+                out.write("\x1b[2J")
+
             now = time.perf_counter()
             elapsed = now - t0
             if elapsed > DURATION + 0.8:
@@ -390,34 +434,29 @@ def run_terminal_animation(fps: int = 20, loop: bool = True) -> None:
             cell_rgb, bits, _fg_w, _gl = sample_scene_to_binary_grid(b_assets, t)
             rgb_u8 = np.clip(cell_rgb, 0, 255).astype(np.uint8)
 
-            lines = ["\x1b[H"]
+            # Position cursor cleanly per centered row (zero scrolling, zero status text!)
+            buf = []
             for r in range(rows):
-                row_parts = []
+                row_parts = [f"\x1b[{pad_top + r + 1};1H{left_spaces}"]
                 prev_c = (-1, -1, -1)
+                row_rgb = rgb_u8[r]
+                row_bits = bits[r]
                 for c in range(cols):
-                    R, G, B = int(rgb_u8[r, c, 0]), int(rgb_u8[r, c, 1]), int(rgb_u8[r, c, 2])
+                    R = int(row_rgb[c, 0])
+                    G = int(row_rgb[c, 1])
+                    B = int(row_rgb[c, 2])
                     if R < 14 and G < 14 and B < 16:
                         row_parts.append(" ")
                         continue
-                    # Quantize slightly to keep ANSI string super compact and buttery-smooth
                     q = (R & 0xF8, G & 0xF8, B & 0xF8)
                     if q != prev_c:
                         row_parts.append(f"\x1b[38;2;{q[0]};{q[1]};{q[2]}m")
                         prev_c = q
-                    row_parts.append("1" if bits[r, c] else "0")
-                row_parts.append("\x1b[0m")
-                lines.append("".join(row_parts))
+                    row_parts.append("1" if row_bits[c] else "0")
+                row_parts.append("\x1b[0m\x1b[K")
+                buf.append("".join(row_parts))
 
-            # Status / title bar below binary canvas
-            phase = (
-                "DESABROCHAR" if t < 2.1 else
-                "FLOR LARANJA" if t < 3.5 else
-                "METAMORFOSE 0/1" if t < 6.35 else
-                "MONERO (XMR)"
-            )
-            bar = f"\x1b[38;2;255;102;0m  M O N E R O  (XMR)\x1b[0m  |  {phase:<16}  |  {t:04.1f}s / {DURATION:.1f}s  |  Ctrl+C para sair"
-            lines.append(bar)
-            out.write("\n".join(lines))
+            out.write("".join(buf))
             out.flush()
 
             spent = time.perf_counter() - now
@@ -426,41 +465,36 @@ def run_terminal_animation(fps: int = 20, loop: bool = True) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        out.write("\x1b[0m\x1b[?25h\n")
+        out.write("\x1b[0m\x1b[?25h\x1b[?1049l")
         out.flush()
 
 
 # =============================================================================
-# Mode 2: Native Python GUI Window (Tkinter)
+# Mode 2: Native Python Fullscreen GUI Window (Tkinter)
 # =============================================================================
 
-def run_window_animation(size: int = 720, fps: int = 24) -> None:
-    """Play the glowing 0 & 1 binary animation live in a native Python Tkinter window."""
+def run_window_animation(size: int = 0, fps: int = 24) -> None:
+    """Play the glowing 0 & 1 binary animation LIVE in a true FULLSCREEN Python window."""
     import tkinter as tk
     from PIL import ImageTk
 
     root = tk.Tk()
-    root.title("Flor Laranja → Monero (XMR) [0 & 1 Binary]")
+    root.title("Monero (XMR) [0 & 1 Binary]")
     root.configure(bg="#05060A")
-    root.resizable(False, False)
+    root.attributes("-fullscreen", True)
+    root.update_idletasks()
+
+    scr_w = root.winfo_screenwidth()
+    scr_h = root.winfo_screenheight()
+    render_size = size if size > 0 else min(scr_w, scr_h)
 
     lbl = tk.Label(root, bg="#05060A", bd=0)
-    lbl.pack()
+    lbl.place(relx=0.5, rely=0.5, anchor="center")
 
-    info = tk.Label(
-        root,
-        text="Espaço: Pausar/Retomar  •  R: Reiniciar  •  Esc: Sair",
-        fg="#FF8533",
-        bg="#05060A",
-        font=("Consolas", 10),
-        pady=6,
-    )
-    info.pack()
-
-    cw = max(7, round(size / 104))
-    ch = max(10, round(cw * 1.4))
-    b_assets = BinarySceneAssets(out_size=size, cell_w=cw, cell_h=ch)
-    state = {"t": 0.0, "paused": False, "photo": None, "last": time.perf_counter()}
+    cw = max(8, round(render_size / 104))
+    ch = max(11, round(cw * 1.4))
+    b_assets = BinarySceneAssets(out_size=render_size, cell_w=cw, cell_h=ch)
+    state = {"t": 0.0, "paused": False, "fs": True, "photo": None, "last": time.perf_counter()}
 
     def toggle(_e=None):
         state["paused"] = not state["paused"]
@@ -471,10 +505,16 @@ def run_window_animation(size: int = 720, fps: int = 24) -> None:
         state["paused"] = False
         state["last"] = time.perf_counter()
 
+    def toggle_fs(_e=None):
+        state["fs"] = not state["fs"]
+        root.attributes("-fullscreen", state["fs"])
+
     root.bind("<space>", toggle)
     root.bind("r", restart)
     root.bind("R", restart)
+    root.bind("<F11>", toggle_fs)
     root.bind("<Escape>", lambda _e: root.destroy())
+    root.bind("q", lambda _e: root.destroy())
 
     delay_ms = max(1, int(1000 / fps))
 
@@ -624,7 +664,7 @@ def main() -> None:
 
     out_dir = Path(".").resolve()
     if args.window:
-        run_window_animation(size=min(args.size, 720), fps=min(args.fps, 24))
+        run_window_animation(size=0 if args.size == DEFAULT_SIZE else args.size, fps=min(args.fps, 24))
     elif args.keyframes:
         export_binary_keyframes(out_dir / "keyframes_binary", size=args.size)
     elif args.render:
