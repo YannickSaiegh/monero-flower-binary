@@ -47,6 +47,10 @@ MONERO_ASCII_BITS = np.array(
     [int(b) for ch in "MONERO XMR PRIVATE " for b in f"{ord(ch):08b}"],
     dtype=np.int32,
 )
+BITCOIN_ASCII_BITS = np.array(
+    [int(b) for ch in "BITCOIN BTC 21M " for b in f"{ord(ch):08b}"],
+    dtype=np.int32,
+)
 
 
 # =============================================================================
@@ -473,8 +477,60 @@ def run_terminal_animation(fps: int = 20, loop: bool = True) -> None:
 # Mode 2: Native Python Fullscreen GUI Window (Tkinter)
 # =============================================================================
 
+def _build_bitcoin_masks(cols: int, rows: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Build crisp circle & tilted '₿' masks of shape (rows, cols) in [0, 1]."""
+    ss = 6
+    w, h = cols * ss, rows * ss
+    # Render on a square supersampled canvas then resize to (cols, rows)
+    sq = max(w, h)
+    c_img = Image.new("L", (sq, sq), 0)
+    b_img = Image.new("L", (sq, sq), 0)
+    dc = ImageDraw.Draw(c_img)
+    db = ImageDraw.Draw(b_img)
+
+    cx, cy = sq * 0.5, sq * 0.5
+    r = sq * 0.44
+    dc.ellipse([cx - r, cy - r, cx + r, cy + r], fill=255)
+
+    # Draw classic Bitcoin '₿' (vertical stem, twin top/bottom bars, two rounded bowls)
+    # Drawn upright first, then rotated +14 degrees clockwise just like the official BTC logo!
+    upright = Image.new("L", (sq, sq), 0)
+    du = ImageDraw.Draw(upright)
+    s = r  # scale unit = coin radius
+
+    # Twin vertical protruding bars (top & bottom)
+    bw = s * 0.095
+    for bx in (-0.17, 0.09):
+        du.rectangle([cx + bx * s - bw * 0.5, cy - 0.72 * s, cx + bx * s + bw * 0.5, cy + 0.72 * s], fill=255)
+    # Main B stem + serifs
+    du.rectangle([cx - 0.42 * s, cy - 0.50 * s, cx + 0.14 * s, cy - 0.36 * s], fill=255)
+    du.rectangle([cx - 0.42 * s, cy + 0.36 * s, cx + 0.18 * s, cy + 0.50 * s], fill=255)
+    du.rectangle([cx - 0.32 * s, cy - 0.50 * s, cx - 0.16 * s, cy + 0.50 * s], fill=255)
+
+    # Upper rounded bowl (slightly smaller)
+    du.ellipse([cx - 0.14 * s, cy - 0.50 * s, cx + 0.40 * s, cy + 0.02 * s], fill=255)
+    du.ellipse([cx - 0.14 * s, cy - 0.35 * s, cx + 0.20 * s, cy - 0.10 * s], fill=0)
+    # Lower rounded bowl (slightly wider)
+    du.ellipse([cx - 0.14 * s, cy - 0.05 * s, cx + 0.47 * s, cy + 0.50 * s], fill=255)
+    du.ellipse([cx - 0.14 * s, cy + 0.09 * s, cx + 0.26 * s, cy + 0.36 * s], fill=0)
+    # Clean inner cutout on left of bowls so stem is crisp
+    du.rectangle([cx - 0.16 * s, cy - 0.35 * s, cx - 0.04 * s, cy - 0.10 * s], fill=0)
+    du.rectangle([cx - 0.16 * s, cy + 0.09 * s, cx - 0.04 * s, cy + 0.36 * s], fill=0)
+
+    # Tilt -14 deg (PIL rotates CCW, so -14 is 14 deg clockwise — official Bitcoin tilt!)
+    tilted = upright.rotate(-14.0, resample=Image.Resampling.BICUBIC)
+    b_img = tilted
+
+    m_circle = np.asarray(c_img.resize((cols, rows), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
+    m_b = np.asarray(b_img.resize((cols, rows), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
+    return m_circle, np.clip(m_b * m_circle, 0.0, 1.0)
+
+
 def run_window_animation(size: int = 0, fps: int = 24) -> None:
-    """Play the glowing 0 & 1 binary animation LIVE in a true FULLSCREEN Python window."""
+    """
+    Play the glowing 0 & 1 binary animation LIVE in a true FULLSCREEN Python window.
+    Hovering the mouse over any BLACK area reveals a glowing 0 & 1 Bitcoin (₿) icon!
+    """
     import tkinter as tk
     from PIL import ImageTk
 
@@ -487,14 +543,51 @@ def run_window_animation(size: int = 0, fps: int = 24) -> None:
     scr_w = root.winfo_screenwidth()
     scr_h = root.winfo_screenheight()
     render_size = size if size > 0 else min(scr_w, scr_h)
+    off_x = (scr_w - render_size) // 2
+    off_y = (scr_h - render_size) // 2
 
-    lbl = tk.Label(root, bg="#05060A", bd=0)
-    lbl.place(relx=0.5, rely=0.5, anchor="center")
+    tk_canvas = tk.Canvas(root, width=scr_w, height=scr_h, bg="#05060A", highlightthickness=0, bd=0)
+    tk_canvas.pack(fill="both", expand=True)
 
     cw = max(8, round(render_size / 104))
     ch = max(11, round(cw * 1.4))
     b_assets = BinarySceneAssets(out_size=render_size, cell_w=cw, cell_h=ch)
-    state = {"t": 0.0, "paused": False, "fs": True, "photo": None, "last": time.perf_counter()}
+
+    # Prebuild crisp 0/1 Bitcoin icon masks sized ~190px diameter
+    btc_px = max(130, int(render_size * 0.21))
+    btc_cols = max(14, btc_px // cw)
+    btc_rows = max(10, btc_px // ch)
+    btc_w = btc_cols * cw
+    btc_h = btc_rows * ch
+    btc_circle, btc_b = _build_bitcoin_masks(btc_cols, btc_rows)
+    btc_idx = (np.arange(btc_rows * btc_cols) % len(BITCOIN_ASCII_BITS)).reshape(btc_rows, btc_cols)
+    btc_base_bits = BITCOIN_ASCII_BITS[btc_idx]
+    btc_rng = np.random.default_rng(21000000)
+    btc_hash = btc_rng.integers(0, 10000, size=(btc_rows, btc_cols), dtype=np.int32)
+
+    img_main_id = tk_canvas.create_image(off_x, off_y, anchor="nw")
+    img_btc_id = tk_canvas.create_image(-500, -500, anchor="center")
+
+    state = {
+        "t": 0.0,
+        "paused": False,
+        "fs": True,
+        "photo": None,
+        "btc_photo": None,
+        "last": time.perf_counter(),
+        "mx": -999,
+        "my": -999,
+        "m_last_move": -10.0,
+        "btc_alpha": 0.0,
+    }
+
+    def on_motion(e):
+        state["mx"] = e.x
+        state["my"] = e.y
+        state["m_last_move"] = time.perf_counter()
+
+    def on_leave(_e):
+        state["m_last_move"] = -10.0
 
     def toggle(_e=None):
         state["paused"] = not state["paused"]
@@ -509,6 +602,8 @@ def run_window_animation(size: int = 0, fps: int = 24) -> None:
         state["fs"] = not state["fs"]
         root.attributes("-fullscreen", state["fs"])
 
+    tk_canvas.bind("<Motion>", on_motion)
+    tk_canvas.bind("<Leave>", on_leave)
     root.bind("<space>", toggle)
     root.bind("r", restart)
     root.bind("R", restart)
@@ -518,16 +613,65 @@ def run_window_animation(size: int = 0, fps: int = 24) -> None:
 
     delay_ms = max(1, int(1000 / fps))
 
+    def render_btc_sprite(t_now: float, alpha: float, main_frame: np.ndarray, mx: int, my: int) -> Image.Image:
+        """Render glowing 0/1 Bitcoin icon masked strictly to BLACK pixels!"""
+        twinkle = ((btc_hash + int(t_now * 5.0)) % 9) == 0
+        bits = btc_base_bits ^ twinkle.astype(np.int32)
+        g_alpha = b_assets.glyphs_bold[bits]  # (btc_rows, btc_cols, ch, cw)
+
+        # Official Bitcoin orange-gold (#F7931A) + pure white '₿'
+        col = np.zeros((btc_rows, btc_cols, 3), dtype=np.float32)
+        c_only = np.clip(btc_circle - btc_b, 0.0, 1.0)
+        col[:, :, 0] = c_only * 255.0 + btc_b * 255.0
+        col[:, :, 1] = c_only * 158.0 + btc_b * 255.0
+        col[:, :, 2] = c_only * 28.0 + btc_b * 255.0
+
+        rgb = (g_alpha[:, :, :, :, None] * col[:, :, None, None, :]).transpose(0, 2, 1, 3, 4).reshape(btc_h, btc_w, 3)
+        a_pix = (g_alpha * btc_circle[:, :, None, None]).transpose(0, 2, 1, 3).reshape(btc_h, btc_w) * alpha
+
+        # Mask out pixels where main animation is NOT black (flower or Monero icon!)
+        bx0 = mx - btc_w // 2
+        by0 = my - btc_h // 2
+        ix0 = max(bx0, off_x)
+        iy0 = max(by0, off_y)
+        ix1 = min(bx0 + btc_w, off_x + render_size)
+        iy1 = min(by0 + btc_h, off_y + render_size)
+        if ix1 > ix0 and iy1 > iy0:
+            crop = main_frame[(iy0 - off_y):(iy1 - off_y), (ix0 - off_x):(ix1 - off_x)]
+            is_black = (crop.max(axis=2) < 28).astype(np.float32)
+            a_pix[(iy0 - by0):(iy1 - by0), (ix0 - bx0):(ix1 - bx0)] *= is_black
+
+        rgba = np.zeros((btc_h, btc_w, 4), dtype=np.uint8)
+        rgba[:, :, :3] = np.clip(rgb, 0, 255).astype(np.uint8)
+        rgba[:, :, 3] = np.clip(a_pix * 255.0, 0, 255).astype(np.uint8)
+        return Image.fromarray(rgba, mode="RGBA")
+
     def tick():
         now = time.perf_counter()
         dt = min(0.12, now - state["last"])
         state["last"] = now
         if not state["paused"]:
             state["t"] = (state["t"] + dt) % (DURATION + 0.8)
-        arr = render_binary_frame(b_assets, min(state["t"], DURATION))
+        cur_t = min(state["t"], DURATION)
+        arr = render_binary_frame(b_assets, cur_t)
         photo = ImageTk.PhotoImage(Image.fromarray(arr, mode="RGB"))
         state["photo"] = photo
-        lbl.configure(image=photo)
+        tk_canvas.itemconfigure(img_main_id, image=photo)
+
+        # Smooth fade-in while moving mouse over black area, gentle fade-out after 1.2s idle
+        active = (now - state["m_last_move"]) < 1.3 and state["mx"] >= 0
+        target_a = 1.0 if active else 0.0
+        state["btc_alpha"] += (target_a - state["btc_alpha"]) * min(1.0, dt * 8.0)
+
+        if state["btc_alpha"] > 0.02:
+            btc_img = render_btc_sprite(cur_t, state["btc_alpha"], arr, state["mx"], state["my"])
+            btc_photo = ImageTk.PhotoImage(btc_img)
+            state["btc_photo"] = btc_photo
+            tk_canvas.itemconfigure(img_btc_id, image=btc_photo)
+            tk_canvas.coords(img_btc_id, state["mx"], state["my"])
+        else:
+            tk_canvas.coords(img_btc_id, -500, -500)
+
         root.after(delay_ms, tick)
 
     tick()

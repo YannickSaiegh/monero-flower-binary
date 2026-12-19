@@ -19,8 +19,8 @@
       justify-content: center;
     }
     canvas {
-      width: min(100vw, 100vh);
-      height: min(100vw, 100vh);
+      width: 100vw;
+      height: 100vh;
       display: block;
     }
     .hud {
@@ -126,6 +126,47 @@
 
       const MONERO_BITS = Array.from("MONERO XMR PRIVATE ")
         .flatMap((c) => c.charCodeAt(0).toString(2).padStart(8, "0").split("").map(Number));
+      const BTC_BITS = Array.from("BITCOIN BTC 21M ")
+        .flatMap((c) => c.charCodeAt(0).toString(2).padStart(8, "0").split("").map(Number));
+
+      // Pre-render crisp tilted Bitcoin '₿' offscreen mask for fast 0/1 cursor reveal on black areas
+      const BTC_SZ = 84;
+      const btcOff = document.createElement("canvas");
+      btcOff.width = BTC_SZ;
+      btcOff.height = BTC_SZ;
+      const bctx = btcOff.getContext("2d", { willReadFrequently: true });
+      (() => {
+        const cx = BTC_SZ * 0.5, cy = BTC_SZ * 0.5, r = BTC_SZ * 0.45;
+        bctx.fillStyle = "#f7931a";
+        bctx.beginPath();
+        bctx.arc(cx, cy, r, 0, Math.PI * 2);
+        bctx.fill();
+        bctx.save();
+        bctx.translate(cx, cy);
+        bctx.rotate((14 * Math.PI) / 180);
+        bctx.fillStyle = "#ffffff";
+        bctx.font = `900 ${Math.round(r * 1.48)}px Arial, sans-serif`;
+        bctx.textAlign = "center";
+        bctx.textBaseline = "middle";
+        bctx.fillText("₿", 0, r * 0.06);
+        bctx.restore();
+      })();
+      const btcData = bctx.getImageData(0, 0, BTC_SZ, BTC_SZ).data;
+
+      let mouseX = -999, mouseY = -999, mouseLastMove = -9999, btcAlpha = 0;
+      window.addEventListener("mousemove", (e) => {
+        mouseX = e.clientX;
+        mouseY = e.clientY;
+        mouseLastMove = performance.now();
+      });
+      window.addEventListener("mouseleave", () => { mouseLastMove = -9999; });
+
+      function resizeCanvas() {
+        canvas.width = Math.max(320, window.innerWidth);
+        canvas.height = Math.max(320, window.innerHeight);
+      }
+      resizeCanvas();
+      window.addEventListener("resize", resizeCanvas);
 
       let seed = 774209;
       const rand = () => {
@@ -568,10 +609,12 @@
         return sctx.getImageData(0, 0, COLS, ROWS).data;
       }
 
-      function drawBinaryFrame(t) {
+      function drawBinaryFrame(t, dt) {
         const data = renderSim(t);
         const W = canvas.width, H = canvas.height;
-        const cw = W / COLS, ch = H / ROWS;
+        const sq = Math.min(W, H);
+        const ox = (W - sq) * 0.5, oy = (H - sq) * 0.5;
+        const cw = sq / COLS, ch = sq / ROWS;
 
         ctx.fillStyle = "#05060a";
         ctx.fillRect(0, 0, W, H);
@@ -587,8 +630,51 @@
         const post = smoothstep(4.2, 6.8, t);
         const cxC = COLS * 0.5, cyC = ROWS * 0.50, rC = COLS * 0.295;
 
+        // Smooth hover fade for Bitcoin 0/1 icon on black areas
+        const hoverActive = (performance.now() - mouseLastMove) < 1300 && mouseX >= 0;
+        btcAlpha += ((hoverActive ? 1 : 0) - btcAlpha) * Math.min(1, dt * 8);
+        const btcRadius = sq * 0.115;
+
+        // 1. Draw glowing 0 & 1 Bitcoin icon right under mouse on ANY black pixel across full screen!
+        if (btcAlpha > 0.02) {
+          const cStart = Math.floor((mouseX - btcRadius - ox) / cw);
+          const cEnd = Math.ceil((mouseX + btcRadius - ox) / cw);
+          const rStart = Math.floor((mouseY - btcRadius - oy) / ch);
+          const rEnd = Math.ceil((mouseY + btcRadius - oy) / ch);
+          const tTick = Math.floor(t * 6);
+          for (let r = rStart; r <= rEnd; r++) {
+            const py = oy + (r + 0.5) * ch;
+            const sy = Math.floor(((py - (mouseY - btcRadius)) / (btcRadius * 2)) * BTC_SZ);
+            if (sy < 0 || sy >= BTC_SZ) continue;
+            for (let c = cStart; c <= cEnd; c++) {
+              const px = ox + (c + 0.5) * cw;
+              const sx = Math.floor(((px - (mouseX - btcRadius)) / (btcRadius * 2)) * BTC_SZ);
+              if (sx < 0 || sx >= BTC_SZ) continue;
+
+              // Only draw on the BLACK part (skip if inside flower or Monero foreground!)
+              if (r >= 0 && r < ROWS && c >= 0 && c < COLS) {
+                const p4 = (r * COLS + c) * 4;
+                if (Math.max(data[p4], data[p4 + 1], data[p4 + 2]) > 26) continue;
+              }
+
+              const bp = (sy * BTC_SZ + sx) * 4;
+              const bA = btcData[bp + 3];
+              if (bA < 40) continue;
+              const a = (bA / 255) * btcAlpha;
+              const bR = Math.round(btcData[bp] * a);
+              const bG = Math.round(btcData[bp + 1] * a);
+              const bB = Math.round(btcData[bp + 2] * a);
+              const h = Math.abs((r * 73 + c * 37) % BTC_BITS.length);
+              const bit = BTC_BITS[h] ^ (((r * 19 + c * 31 + tTick) % 9) === 0 ? 1 : 0);
+              ctx.fillStyle = `rgb(${bR},${bG},${bB})`;
+              ctx.fillText(bit ? "1" : "0", px, py);
+            }
+          }
+        }
+
+        // 2. Draw main centered Flower -> Monero binary 0/1 animation
         for (let r = 0; r < ROWS; r++) {
-          const py = (r + 0.5) * ch;
+          const py = oy + (r + 0.5) * ch;
           for (let c = 0; c < COLS; c++) {
             const idx = r * COLS + c;
             const p4 = idx * 4;
@@ -629,7 +715,7 @@
             }
 
             ctx.fillStyle = `rgb(${outR | 0},${outG | 0},${outB | 0})`;
-            ctx.fillText(bit ? "1" : "0", (c + 0.5) * cw, py);
+            ctx.fillText(bit ? "1" : "0", ox + (c + 0.5) * cw, py);
           }
         }
 
@@ -661,7 +747,7 @@
       });
       scrubber.addEventListener("input", () => {
         curT = parseFloat(scrubber.value);
-        drawBinaryFrame(curT);
+        drawBinaryFrame(curT, 0.016);
       });
 
       function loop(now) {
@@ -672,7 +758,7 @@
           if (curT > DURATION + 0.8) curT = 0;
           scrubber.value = Math.min(curT, DURATION).toFixed(2);
         }
-        drawBinaryFrame(Math.min(curT, DURATION));
+        drawBinaryFrame(Math.min(curT, DURATION), dt);
         requestAnimationFrame(loop);
       }
       requestAnimationFrame(loop);
