@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Large local renders (regenerate anytime with --render)
+monero_flower_morph.mp4
+monero_flower_morph.gif
+monero_binary_morph.mp4
+monero_binary_morph.gif
+keyframes/
+keyframes_binary/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

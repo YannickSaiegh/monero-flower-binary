@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Monero (XMR) — Orange Flower 0 &amp; 1 Binary Animation</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #05060a;
+      color: #e8ecf4;
+      font-family: Consolas, "Courier New", monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      gap: 14px;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 680px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .controls {
+      width: 100%;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: #0d1018;
+      border: 1px solid #222736;
+      border-radius: 10px;
+      font-size: 13px;
+    }
+    .btn-group { display: flex; gap: 8px; }
+    button {
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid #2d3448;
+      background: #171c2a;
+      color: #f3f6fc;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button.primary {
+      background: #ff6600;
+      border-color: #ff6600;
+      color: #05060a;
+    }
+    button:hover { opacity: 0.88; }
+    input[type="range"] {
+      flex: 1;
+      min-width: 150px;
+      accent-color: #ff6600;
+      cursor: pointer;
+    }
+    .phase {
+      color: #9ea6ba;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    canvas {
+      width: 100%;
+      max-width: 680px;
+      aspect-ratio: 1 / 1;
+      border-radius: 12px;
+      border: 1px solid #1e2330;
+      box-shadow: 0 20px 60px rgba(255, 102, 0, 0.14);
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="controls">
+      <div class="btn-group">
+        <button id="btnPlay" class="primary">Pausar</button>
+        <button id="btnRestart">Reiniciar</button>
+      </div>
+      <input id="scrubber" type="range" min="0" max="11" step="0.02" value="0" />
+      <span id="phaseLabel" class="phase">0.0s · DESABROCHAR</span>
+    </div>
+    <canvas id="binCanvas" width="680" height="680"></canvas>
+  </div>
+
+  <script>
+    (() => {
+      const DURATION = 11.0;
+      const COLS = 88;
+      const ROWS = 62;
+      const canvas = document.getElementById("binCanvas");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const btnPlay = document.getElementById("btnPlay");
+      const btnRestart = document.getElementById("btnRestart");
+      const scrubber = document.getElementById("scrubber");
+      const phaseLabel = document.getElementById("phaseLabel");
+
+      const SIM = 280;
+      const off = document.createElement("canvas");
+      off.width = SIM;
+      off.height = SIM;
+      const octx = off.getContext("2d", { willReadFrequently: true });
+
+      const sampleCan = document.createElement("canvas");
+      sampleCan.width = COLS;
+      sampleCan.height = ROWS;
+      const sctx = sampleCan.getContext("2d", { willReadFrequently: true });
+
+      // Official Monero SVG normalized coordinates (viewBox 256x256 -> R=1)
+      const M_OY_FOOT = (168.429 - 128) / 128;
+      const M_OX_EDGE = Math.sqrt(1 - M_OY_FOOT * M_OY_FOOT);
+      const M_OX_BAR = (128 - 44.8) / 128;
+      const M_OY_PEAK = (60.733 - 128) / 128;
+      const M_OY_V = (143.933 - 128) / 128;
+
+      const M_GY_FOOT = (194.516 - 128) / 128;
+      const M_GX_EDGE = Math.sqrt(1 - M_GY_FOOT * M_GY_FOOT);
+      const M_GX_BAR = (128 - 72.557) / 128;
+      const M_GY_KNEE = (126.751 - 128) / 128;
+      const M_GY_V = (182.190 - 128) / 128;
+
+      const clamp = (x, lo = 0, hi = 1) => (x < lo ? lo : x > hi ? hi : x);
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const smoothstep = (e0, e1, x) => {
+        const t = clamp((x - e0) / (e1 - e0));
+        return t * t * (3 - 2 * t);
+      };
+      const smootherstep = (e0, e1, x) => {
+        const t = clamp((x - e0) / (e1 - e0));
+        return t * t * t * (t * (t * 6 - 15) + 10);
+      };
+      const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
+      const easeInOutCubic = (t) => {
+        t = clamp(t);
+        return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      };
+      const easeOutBack = (t, s = 0.72) => {
+        t = clamp(t);
+        const t1 = t - 1;
+        return 1 + (s + 1) * t1 * t1 * t1 + s * t1 * t1;
+      };
+
+      const MONERO_BITS = Array.from("MONERO XMR PRIVATE ")
+        .flatMap((c) => c.charCodeAt(0).toString(2).padStart(8, "0").split("").map(Number));
+
+      let seed = 774209;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+
+      const cellHash = new Uint32Array(ROWS * COLS);
+      const cellRate = new Float32Array(ROWS * COLS);
+      for (let i = 0; i < ROWS * COLS; i++) {
+        cellHash[i] = Math.floor(rand() * 100000);
+        cellRate[i] = 4.0 + rand() * 5.5;
+      }
+      const colSpeed = new Float32Array(COLS);
+      const colPhase = new Float32Array(COLS);
+      const colTrail = new Float32Array(COLS);
+      const colActive = new Uint8Array(COLS);
+      for (let c = 0; c < COLS; c++) {
+        colSpeed[c] = 5.0 + rand() * 9.0;
+        colPhase[c] = rand() * ROWS;
+        colTrail[c] = 9.0 + rand() * 14.0;
+        colActive[c] = rand() < 0.72 ? 1 : 0;
+      }
+
+      const N_PTS = 40;
+      function resamplePoly(pts, n = N_PTS) {
+        let area = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const [x1, y1] = pts[i];
+          const [x2, y2] = pts[(i + 1) % pts.length];
+          area += x1 * y2 - x2 * y1;
+        }
+        const p = area < 0 ? pts.slice().reverse() : pts.slice();
+        const cum = [0];
+        let total = 0;
+        for (let i = 0; i < p.length; i++) {
+          const [x1, y1] = p[i];
+          const [x2, y2] = p[(i + 1) % p.length];
+          total += Math.hypot(x2 - x1, y2 - y1);
+          cum.push(total);
+        }
+        const out = [];
+        for (let k = 0; k < n; k++) {
+          const d = (k / n) * total;
+          let idx = 0;
+          while (idx < p.length - 1 && cum[idx + 1] < d) idx++;
+          const seg = Math.max(cum[idx + 1] - cum[idx], 1e-6);
+          const f = (d - cum[idx]) / seg;
+          const [x1, y1] = p[idx];
+          const [x2, y2] = p[(idx + 1) % p.length];
+          out.push([x1 + (x2 - x1) * f, y1 + (y2 - y1) * f]);
+        }
+        return out;
+      }
+
+      function centroid(pts) {
+        let sx = 0, sy = 0;
+        for (const [x, y] of pts) { sx += x; sy += y; }
+        return [sx / pts.length, sy / pts.length];
+      }
+
+      function alignContour(src, dst) {
+        const sc = centroid(src), dc = centroid(dst);
+        let bestK = 0, bestCost = Infinity;
+        for (let k = 0; k < dst.length; k++) {
+          let cost = 0;
+          for (let i = 0; i < src.length; i++) {
+            const j = (i + k) % dst.length;
+            const dx = (src[i][0] - sc[0]) - (dst[j][0] - dc[0]);
+            const dy = (src[i][1] - sc[1]) - (dst[j][1] - dc[1]);
+            cost += dx * dx + dy * dy;
+          }
+          if (cost < bestCost) { bestCost = cost; bestK = k; }
+        }
+        return dst.map((_, i) => dst[(i + bestK) % dst.length]);
+      }
+
+      function petalContour(ang, len, hw, baseOff, curl, openF) {
+        const half = N_PTS / 2;
+        const effL = len * (0.16 + 0.84 * openF);
+        const effW = hw * (0.26 + 0.74 * openF);
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        const left = [], right = [];
+        for (let i = 0; i <= half; i++) {
+          const u = 0.5 * (1 - Math.cos((i / half) * Math.PI));
+          const wp = Math.pow(Math.sin(Math.PI * Math.pow(u, 0.7)), 0.76) * (1 + 0.16 * Math.sin(Math.PI * u));
+          const along = baseOff * (0.2 + 0.8 * openF) + u * effL;
+          const cl = curl * Math.pow(u, 2.3) * effL * 0.14;
+          const l1 = wp * effW + cl;
+          const l2 = -wp * effW + cl;
+          if (i < half) left.push([along * ca - l1 * sa, along * sa + l1 * ca]);
+          if (i > 0) right.unshift([along * ca - l2 * sa, along * sa + l2 * ca]);
+        }
+        return resamplePoly(left.concat(right), N_PTS);
+      }
+
+      function orangeSlice(x0, x1) {
+        const xa = Math.max(-1, x0 - (x0 > -0.999 ? 0.005 : 0));
+        const xb = Math.min(1, x1 + (x1 < 0.999 ? 0.005 : 0));
+        const pts = [];
+        const ta = Math.acos(clamp(xa, -1, 1)), tb = Math.acos(clamp(xb, -1, 1));
+        for (let i = 0; i < 10; i++) {
+          const th = lerp(ta, tb, i / 9);
+          pts.push([Math.cos(th), -Math.sin(th)]);
+        }
+        if (x0 <= -0.999) {
+          for (let i = 0; i < 6; i++) pts.push([lerp(xb, -M_OX_EDGE, i / 5), M_OY_FOOT]);
+          const af = Math.PI - Math.asin(M_OY_FOOT);
+          for (let i = 0; i < 6; i++) { const th = lerp(af, Math.PI, i / 5); pts.push([Math.cos(th), Math.sin(th)]); }
+        } else if (x1 >= 0.999) {
+          const af = Math.asin(M_OY_FOOT);
+          for (let i = 0; i < 6; i++) { const th = lerp(0, af, i / 5); pts.push([Math.cos(th), Math.sin(th)]); }
+          for (let i = 0; i < 6; i++) pts.push([lerp(M_OX_EDGE, xa, i / 5), M_OY_FOOT]);
+        } else {
+          for (let i = 0; i < 8; i++) {
+            const xv = lerp(xb, xa, i / 7);
+            const ax = Math.abs(xv);
+            const yv = ax >= M_OX_EDGE ? Math.sqrt(Math.max(0, 1 - xv * xv)) : (ax >= M_OX_BAR ? M_OY_FOOT : M_OY_V - ax);
+            pts.push([xv, yv]);
+          }
+        }
+        return resamplePoly(pts, N_PTS);
+      }
+
+      const oSplits = [
+        [-1, -0.865], [-0.865, -0.755], [-0.755, -M_OX_BAR],
+        [-M_OX_BAR, -0.49], [-0.49, -0.325], [-0.325, -0.162], [-0.162, 0],
+        [0, 0.162], [0.162, 0.325], [0.325, 0.49], [0.49, M_OX_BAR],
+        [M_OX_BAR, 0.755], [0.755, 0.865], [0.865, 1]
+      ];
+      const orangeTargets = oSplits.map(([a, b]) => orangeSlice(a, b));
+
+      function greySlice(x0, x1, isFoot) {
+        const xa = Math.max(-M_GX_EDGE, x0 - (x0 > -M_GX_EDGE + 1e-4 ? 0.005 : 0));
+        const xb = Math.min(M_GX_EDGE, x1 + (x1 < M_GX_EDGE - 1e-4 ? 0.005 : 0));
+        const pts = [];
+        for (let i = 0; i < 6; i++) {
+          const xv = lerp(xa, xb, i / 5);
+          pts.push([xv, isFoot ? M_GY_FOOT : M_GY_V - Math.abs(xv)]);
+        }
+        const tb = Math.acos(clamp(xb, -1, 1)), ta = Math.acos(clamp(xa, -1, 1));
+        for (let i = 0; i < 10; i++) {
+          const th = lerp(tb, ta, i / 9);
+          pts.push([Math.cos(th), Math.sin(th)]);
+        }
+        return resamplePoly(pts, N_PTS);
+      }
+      const mg = M_GX_EDGE, bg = M_GX_BAR, mf = 0.5 * (mg + bg), mb = 0.5 * bg;
+      const greyTargets = [
+        [-mg, -mf, true], [-mf, -bg, true], [-bg, -mb, false], [-mb, 0, false],
+        [0, mb, false], [mb, bg, false], [bg, mf, true], [mf, mg, true]
+      ].map(([a, b, f]) => greySlice(a, b, f));
+
+      const yDiagTop = M_OY_V - M_GX_BAR;
+      const yMidP = 0.14;
+      const aTopL = Math.PI - Math.asin(M_OY_FOOT);
+      const aBotL = Math.PI - Math.asin(M_GY_FOOT);
+      const lArc = Array.from({ length: 6 }, (_, i) => {
+        const th = lerp(aBotL, aTopL, i / 5);
+        return [Math.cos(th), Math.sin(th)];
+      });
+      const wLeft = [
+        lArc.concat([[-M_OX_BAR + 0.006, M_OY_FOOT], [-M_OX_BAR + 0.006, M_GY_FOOT]]),
+        [[-M_OX_BAR, M_GY_FOOT], [-M_OX_BAR, yMidP - 0.006], [-M_GX_BAR, yMidP - 0.006], [-M_GX_BAR, M_GY_FOOT]],
+        [[-M_OX_BAR, yMidP + 0.006], [-M_OX_BAR, M_OY_PEAK], [-M_GX_BAR + 0.005, yDiagTop + 0.005], [-M_GX_BAR + 0.005, M_GY_KNEE], [-M_GX_BAR + 0.005, yMidP + 0.006]],
+        [[-M_GX_BAR - 0.005, M_GY_KNEE], [-M_GX_BAR - 0.005, yDiagTop], [0.005, M_OY_V], [0.005, M_GY_V]],
+      ];
+      const wRight = wLeft.slice().reverse().map((seg) => seg.map(([x, y]) => [-x, y]));
+      const whiteTargets = wLeft.concat(wRight).map((s) => resamplePoly(s, N_PTS));
+
+      const rawPetals = [];
+      for (let k = 0; k < 12; k++) {
+        const deg = -165 + k * 30;
+        const ang = (deg * Math.PI) / 180;
+        rawPetals.push({
+          ring: 0, group: deg >= 35 && deg <= 145 ? "grey" : "orange",
+          ang, len: 1.08 + 0.04 * Math.sin(k * 2.1), hw: 0.34, baseOff: 0.14,
+          curl: 0.2 * Math.sin(k * 1.9 + 0.4), bDelay: 0.04 * Math.abs(Math.cos(ang)), swayP: k * 0.73,
+        });
+      }
+      [-144, -108, -72, -36, 0, 36, 72, 108, 144, 180].forEach((deg, k) => {
+        const ang = (deg * Math.PI) / 180;
+        rawPetals.push({
+          ring: 1, group: deg >= 30 && deg <= 150 ? "grey" : "orange",
+          ang, len: 0.88 + 0.03 * Math.cos(k * 2.3), hw: 0.295, baseOff: 0.11,
+          curl: -0.18 * Math.sin(k * 2.1 + 1.1), bDelay: 0.18 + 0.05 * Math.abs(Math.cos(ang)), swayP: k * 0.91 + 1.4,
+        });
+      });
+      [157.5, -157.5, -112.5, -67.5, -22.5, 22.5, 67.5, 112.5].forEach((deg, k) => {
+        const ang = (deg * Math.PI) / 180;
+        rawPetals.push({
+          ring: 2, group: "white", ang, len: 0.64, hw: 0.235, baseOff: 0.075,
+          curl: 0.14 * Math.cos(k * 1.8), bDelay: 0.36 + 0.04 * (k % 4), swayP: k * 1.15 + 2.7,
+        });
+      });
+      rawPetals.forEach((p) => {
+        p.fc = petalContour(p.ang, p.len, p.hw, p.baseOff, p.curl, 1.0);
+        p.fcCent = centroid(p.fc);
+      });
+
+      const oKey = (xy) => Math.atan2(xy[0], -(xy[1] - 0.32));
+      const oPetals = rawPetals.filter((p) => p.group === "orange").sort((a, b) => oKey(a.fcCent) - oKey(b.fcCent));
+      const oTargs = orangeTargets.slice().sort((a, b) => oKey(centroid(a)) - oKey(centroid(b)));
+      const gPetals = rawPetals.filter((p) => p.group === "grey").sort((a, b) => a.fcCent[0] - b.fcCent[0]);
+      const gTargs = greyTargets.slice().sort((a, b) => centroid(a)[0] - centroid(b)[0]);
+      const wPetals = rawPetals.filter((p) => p.group === "white").sort((a, b) => a.fcCent[0] - b.fcCent[0]);
+
+      const petals = [];
+      function bindPairs(ps, ts) {
+        ps.forEach((p, i) => {
+          const tc = alignContour(p.fc, ts[i]);
+          const tcCent = centroid(tc);
+          petals.push({ ...p, tc, tcCent, mDelay: 0.012 * Math.abs(tcCent[0]) });
+        });
+      }
+      bindPairs(oPetals, oTargs);
+      bindPairs(gPetals, gTargs);
+      bindPairs(wPetals, whiteTargets);
+      petals.sort((a, b) => a.ring - b.ring);
+
+      const golden = Math.PI * (3 - Math.sqrt(5));
+      const florets = Array.from({ length: 65 }, (_, k) => {
+        const r = 0.21 * Math.sqrt((k + 0.5) / 65);
+        return { x: r * Math.cos(k * golden), y: r * Math.sin(k * golden), n: k / 65 };
+      });
+
+      function drawPoly(c, pts, cx, cy, R) {
+        c.beginPath();
+        pts.forEach(([x, y], i) => {
+          const px = cx + x * R, py = cy + y * R;
+          if (i === 0) c.moveTo(px, py); else c.lineTo(px, py);
+        });
+        c.closePath();
+      }
+
+      function renderSim(t) {
+        const S = SIM, R = S * 0.272, cx = S * 0.5;
+        const bloomG = easeInOutCubic(clamp(t / 2.05));
+        const dissolveP = smootherstep(3.25, 4.3, t);
+        const morphG = easeInOutCubic(clamp((t - 3.55) / 2.8));
+        const lockP = smootherstep(6.18, 6.4, t);
+        const burstT = Math.max(0, t - 6.35);
+        const yShift = -0.1 * (1 - morphG) + 0.06 * (1 - easeOutCubic(clamp(t / 1.7))) + 0.01 * Math.sin(t * 1.55) * (1 - morphG * 0.5);
+        const cy = S * 0.455 + yShift * R;
+
+        octx.fillStyle = "#05060a";
+        octx.fillRect(0, 0, S, S);
+
+        if (dissolveP < 0.99) {
+          const vis = (1 - dissolveP) * smoothstep(0, 1.15, t);
+          if (vis > 0.02) {
+            const sway = Math.sin(t * 1.45) * 0.035 * (1 - dissolveP);
+            const drawLeaf = (au, side, L, W, tilt) => {
+              if (au > vis) return;
+              const uf = smoothstep(0.35 + au * 0.35, 1.45 + au * 0.35, t);
+              const lf = clamp((vis - au) * 5);
+              if (uf <= 0.02 || lf <= 0.02) return;
+              const ax = cx + R * (0.04 * Math.sin(au * 2.5) + sway * (1 - au) - 0.06 * au);
+              const ay = cy + R * (0.1 + au * 2.0);
+              const ang = tilt + side * (0.14 * (1 - uf) + sway * 1.5);
+              const ca = Math.cos(ang), sa = Math.sin(ang);
+              const ll = L * R * uf, ww = W * R * uf;
+              octx.save();
+              octx.globalAlpha = lf;
+              octx.fillStyle = "#3ca844";
+              octx.beginPath();
+              for (let i = 0; i <= 14; i++) {
+                const sv = i / 14;
+                const wid = ww * Math.pow(Math.sin(Math.PI * Math.pow(sv, 0.72)), 0.9);
+                const arch = -0.14 * ll * Math.pow(sv, 1.8) * side;
+                const px = ax + sv * ll * ca - (arch + wid) * sa;
+                const py = ay + sv * ll * sa + (arch + wid) * ca;
+                if (i === 0) octx.moveTo(px, py); else octx.lineTo(px, py);
+              }
+              for (let i = 14; i >= 0; i--) {
+                const sv = i / 14;
+                const wid = -ww * Math.pow(Math.sin(Math.PI * Math.pow(sv, 0.72)), 0.9);
+                const arch = -0.14 * ll * Math.pow(sv, 1.8) * side;
+                octx.lineTo(ax + sv * ll * ca - (arch + wid) * sa, ay + sv * ll * sa + (arch + wid) * ca);
+              }
+              octx.closePath();
+              octx.fill();
+              octx.restore();
+            };
+            drawLeaf(0.58, -1, 0.8, 0.23, (-156 * Math.PI) / 180);
+            drawLeaf(0.68, 1, 0.76, 0.22, (-24 * Math.PI) / 180);
+
+            octx.strokeStyle = "#3ca844";
+            octx.lineWidth = R * 0.085;
+            octx.lineCap = "round";
+            octx.beginPath();
+            for (let i = 0; i <= 16; i++) {
+              const u = (i / 16) * vis;
+              const px = cx + R * (0.04 * Math.sin(u * 2.5) + sway * (1 - u) - 0.06 * u);
+              const py = cy + R * (0.1 + u * 2.0);
+              if (i === 0) octx.moveTo(px, py); else octx.lineTo(px, py);
+            }
+            octx.stroke();
+          }
+        }
+
+        if (lockP < 0.995) {
+          const swayG = 1 - smootherstep(3.45, 4.65, t);
+          for (const sp of petals) {
+            const pbRaw = clamp((t - sp.bDelay * 1.15) / 1.55);
+            const pb = clamp(pbRaw < 1 ? easeOutBack(pbRaw, 0.72) : 1, 0.02, 1.05);
+            const bTwist = (1 - smoothstep(0, 1, pbRaw)) * (0.42 + sp.ring * 0.13);
+            const pm = easeInOutCubic(clamp((t - (3.55 + sp.mDelay * 1.2)) / 2.78));
+            const pc = sp.group === "white" ? smootherstep(0.36, 0.96, pm) : smootherstep(0.18, 0.92, pm);
+            const breeze = 0.042 * Math.sin(t * 1.85 + sp.swayP) * swayG * bloomG;
+
+            const curF = (pbRaw < 1 || swayG > 0.001)
+              ? petalContour(sp.ang + breeze - bTwist, sp.len, sp.hw, sp.baseOff, sp.curl, pb)
+              : sp.fc;
+            const curC = (pbRaw < 1 || swayG > 0.001) ? centroid(curF) : sp.fcCent;
+
+            let poly, effAng = sp.ang + breeze - bTwist;
+            if (pm <= 0.0001) {
+              poly = curF;
+            } else {
+              const swirl = Math.sin(Math.PI * pm) * 0.52;
+              const cs = Math.cos(swirl), sn = Math.sin(swirl);
+              const rb = 1 - 0.05 * Math.sin(Math.PI * pm);
+              const clx = lerp(curC[0], sp.tcCent[0], pm) * rb;
+              const cly = lerp(curC[1], sp.tcCent[1], pm) * rb;
+              const centX = clx * cs - cly * sn;
+              const centY = clx * sn + cly * cs;
+              poly = curF.map((pt, i) => {
+                const lx = lerp(pt[0] - curC[0], sp.tc[i][0] - sp.tcCent[0], pm);
+                const ly = lerp(pt[1] - curC[1], sp.tc[i][1] - sp.tcCent[1], pm);
+                return [lx * cs - ly * sn + centX, lx * sn + ly * cs + centY];
+              });
+              effAng = sp.ang + breeze + swirl;
+            }
+
+            const gx0 = cx + Math.cos(effAng) * R * 0.12;
+            const gy0 = cy + Math.sin(effAng) * R * 0.12;
+            const gx1 = cx + Math.cos(effAng) * R * (sp.len + 0.15);
+            const gy1 = cy + Math.sin(effAng) * R * (sp.len + 0.15);
+            const grad = octx.createLinearGradient(gx0, gy0, gx1, gy1);
+
+            const mixRGB = (a, b, f) => `rgb(${Math.round(lerp(a[0], b[0], f))},${Math.round(lerp(a[1], b[1], f))},${Math.round(lerp(a[2], b[2], f))})`;
+            const tgt = sp.group === "orange" ? [255, 102, 0] : (sp.group === "grey" ? [136, 142, 154] : [255, 255, 255]);
+            const ember = sp.group === "grey" ? Math.sin(Math.PI * pc) * 0.45 : 0;
+            grad.addColorStop(0, mixRGB([165, 26, 2], ember ? [195, 60, 12] : tgt, clamp(pc + ember * 0.4)));
+            grad.addColorStop(0.55, mixRGB([255, 102, 0], tgt, pc));
+            grad.addColorStop(1, mixRGB([255, 198, 72], tgt, pc));
+
+            octx.save();
+            drawPoly(octx, poly, cx, cy, R);
+            octx.fillStyle = grad;
+            octx.fill();
+            if (pc < 0.7) {
+              octx.strokeStyle = `rgba(65,12,0,${0.32 * (1 - pc)})`;
+              octx.lineWidth = 1.2;
+              octx.stroke();
+            }
+            octx.restore();
+          }
+        }
+
+        if (lockP > 0.005) {
+          octx.save();
+          octx.globalAlpha = lockP;
+          octx.beginPath();
+          octx.arc(cx, cy, R, 0, Math.PI * 2);
+          octx.clip();
+
+          octx.fillStyle = "#ffffff";
+          octx.fillRect(cx - R - 2, cy - R - 2, R * 2 + 4, R * 2 + 4);
+
+          octx.fillStyle = "#ff6600";
+          octx.beginPath();
+          octx.moveTo(cx - R, cy - R);
+          octx.lineTo(cx + R, cy - R);
+          octx.lineTo(cx + R, cy + M_OY_FOOT * R);
+          octx.lineTo(cx + M_OX_BAR * R, cy + M_OY_FOOT * R);
+          octx.lineTo(cx + M_OX_BAR * R, cy + M_OY_PEAK * R);
+          octx.lineTo(cx, cy + M_OY_V * R);
+          octx.lineTo(cx - M_OX_BAR * R, cy + M_OY_PEAK * R);
+          octx.lineTo(cx - M_OX_BAR * R, cy + M_OY_FOOT * R);
+          octx.lineTo(cx - R, cy + M_OY_FOOT * R);
+          octx.closePath();
+          octx.fill();
+
+          octx.fillStyle = "#7e8490";
+          octx.beginPath();
+          octx.moveTo(cx - R, cy + R);
+          octx.lineTo(cx + R, cy + R);
+          octx.lineTo(cx + R, cy + M_GY_FOOT * R);
+          octx.lineTo(cx + M_GX_BAR * R, cy + M_GY_FOOT * R);
+          octx.lineTo(cx + M_GX_BAR * R, cy + M_GY_KNEE * R);
+          octx.lineTo(cx, cy + M_GY_V * R);
+          octx.lineTo(cx - M_GX_BAR * R, cy + M_GY_KNEE * R);
+          octx.lineTo(cx - M_GX_BAR * R, cy + M_GY_FOOT * R);
+          octx.lineTo(cx - R, cy + M_GY_FOOT * R);
+          octx.closePath();
+          octx.fill();
+
+          const drawSheen = (t0, dur, amp) => {
+            if (t < t0 || t > t0 + dur) return;
+            const p = easeInOutCubic((t - t0) / dur);
+            const pos = lerp(-1.8 * R, 1.8 * R, p);
+            octx.save();
+            octx.translate(cx, cy);
+            octx.rotate(0.68);
+            const sg = octx.createLinearGradient(pos - R * 0.35, 0, pos + R * 0.35, 0);
+            const a = amp * Math.sin(Math.PI * p);
+            sg.addColorStop(0, "rgba(255,245,220,0)");
+            sg.addColorStop(0.5, `rgba(255,245,220,${a})`);
+            sg.addColorStop(1, "rgba(255,245,220,0)");
+            octx.fillStyle = sg;
+            octx.fillRect(-R * 2, -R * 2, R * 4, R * 4);
+            octx.restore();
+          };
+          drawSheen(6.4, 1.55, 0.55);
+          drawSheen(8.8, 1.35, 0.32);
+          octx.restore();
+        }
+
+        const discVis = smoothstep(0.08, 0.8, bloomG) * (1 - smootherstep(0.18, 0.58, morphG));
+        if (discVis > 0.02) {
+          octx.save();
+          octx.globalAlpha = discVis;
+          octx.fillStyle = "#5c2206";
+          octx.beginPath();
+          octx.arc(cx, cy, R * 0.22 * (0.4 + 0.6 * bloomG), 0, Math.PI * 2);
+          octx.fill();
+          for (const fl of florets) {
+            const fx = cx + fl.x * R * (0.4 + 0.6 * bloomG);
+            const fy = cy + fl.y * R * (0.4 + 0.6 * bloomG);
+            octx.fillStyle = fl.n > 0.5 ? "#ffe382" : "#ffae34";
+            octx.beginPath();
+            octx.arc(fx, fy, 2.2, 0, Math.PI * 2);
+            octx.fill();
+          }
+          octx.restore();
+        }
+
+        if (burstT > 0 && burstT < 1.45) {
+          const p = easeOutCubic(burstT / 1.45);
+          const rr = R * (1.0 + 0.72 * p);
+          octx.strokeStyle = `rgba(255, 148, 42, ${Math.pow(1 - p, 1.5)})`;
+          octx.lineWidth = Math.max(1.6, 5 * (1 - p));
+          octx.beginPath();
+          octx.arc(cx, cy, rr, 0, Math.PI * 2);
+          octx.stroke();
+        }
+
+        sctx.drawImage(off, 0, 0, COLS, ROWS);
+        return sctx.getImageData(0, 0, COLS, ROWS).data;
+      }
+
+      function drawBinaryFrame(t) {
+        const data = renderSim(t);
+        const W = canvas.width, H = canvas.height;
+        const cw = W / COLS, ch = H / ROWS;
+
+        ctx.fillStyle = "#05060a";
+        ctx.fillRect(0, 0, W, H);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const fontPx = Math.max(9, Math.floor(ch * 1.0));
+        ctx.font = `700 ${fontPx}px Consolas, "Courier New", monospace`;
+
+        const morphG = easeInOutCubic(clamp((t - 3.55) / 2.8));
+        const flickerSpd = 1 + 2.4 * Math.sin(Math.PI * morphG);
+        const lockP = smootherstep(5.9, 6.7, t);
+        const post = smoothstep(4.2, 6.8, t);
+        const cxC = COLS * 0.5, cyC = ROWS * 0.455, rC = COLS * 0.272;
+
+        for (let r = 0; r < ROWS; r++) {
+          const py = (r + 0.5) * ch;
+          for (let c = 0; c < COLS; c++) {
+            const idx = r * COLS + c;
+            const p4 = idx * 4;
+            const R = data[p4], G = data[p4 + 1], B = data[p4 + 2];
+            const fgW = clamp((Math.max(R, G, B) - 26) / 36);
+
+            let outR, outG, outB;
+            if (fgW < 0.99) {
+              const head = (colPhase[c] + t * colSpeed[c]) % (ROWS + 14) - 4;
+              const dist = (head - r + ROWS + 14) % (ROWS + 14);
+              const trail = Math.pow(clamp(1 - dist / colTrail[c]), 2.2);
+              const headGlow = Math.exp(-Math.pow(dist / 1.15, 2));
+              let rm = (trail * 0.58 + headGlow * 0.92) * colActive[c];
+              if (t > 6.5 && r > ROWS * 0.77 && Math.abs(c - cxC) < COLS * 0.42) rm *= 0.1;
+              const amb = 0.06 + 0.04 * Math.sin(t * 1.4 + cellHash[idx] * 0.01);
+              const br = (48 + 90 * rm + 75 * headGlow) * (0.55 + 0.45 * post) * (amb + rm);
+              const bg = (28 + 44 * rm + 50 * headGlow) * (0.70 - 0.15 * post) * (amb + rm);
+              const bb = (14 + 16 * rm + 24 * headGlow) * (0.65 + 0.35 * post) * (amb + rm);
+
+              outR = br * (1 - fgW * 0.92) + Math.min(255, R * 1.32) * fgW;
+              outG = bg * (1 - fgW * 0.92) + Math.min(255, G * 1.32) * fgW;
+              outB = bb * (1 - fgW * 0.92) + Math.min(255, B * 1.32) * fgW;
+            } else {
+              outR = Math.min(255, R * 1.32);
+              outG = Math.min(255, G * 1.32);
+              outB = Math.min(255, B * 1.32);
+            }
+
+            if (outR < 10 && outG < 10 && outB < 12) continue;
+
+            const tick = Math.floor(t * cellRate[idx] * flickerSpd) >>> 0;
+            let bit = (((cellHash[idx] ^ Math.imul(tick, 2654435761)) >>> 3) & 1);
+            if (lockP > 0.01 && fgW > 0.35) {
+              const nr = Math.hypot((c - cxC) / rC, (r - cyC) / rC);
+              if (nr < lockP * 1.65) {
+                const tw = ((cellHash[idx] + Math.floor(t * 2.2)) % 11) === 0 ? 1 : 0;
+                bit = MONERO_BITS[idx % MONERO_BITS.length] ^ tw;
+              }
+            }
+
+            ctx.fillStyle = `rgb(${outR | 0},${outG | 0},${outB | 0})`;
+            ctx.fillText(bit ? "1" : "0", (c + 0.5) * cw, py);
+          }
+        }
+
+        const rev = smootherstep(6.65, 7.75, t);
+        if (rev > 0.01) {
+          const word = "MONERO";
+          const slide = (1 - easeOutCubic(rev)) * 16;
+          const ty = H * 0.835 + slide;
+          ctx.font = `700 ${Math.round(W * 0.052)}px Consolas, "Courier New", monospace`;
+          const step = W * 0.062;
+          const startX = W * 0.5 - ((word.length - 1) * step) / 2;
+          for (let i = 0; i < word.length; i++) {
+            const locked = clamp((t - (6.75 + i * 0.12)) / 0.45) >= 1;
+            const chOut = locked ? word[i] : (((Math.floor(t * 22) + i * 7) % 2) ? "1" : "0");
+            ctx.fillStyle = locked ? `rgba(255,255,255,${rev})` : `rgba(255,126,28,${rev})`;
+            ctx.fillText(chOut, startX + i * step, ty);
+          }
+
+          const lp = smootherstep(6.95, 7.95, t);
+          if (lp > 0.01) {
+            const hl = W * 0.24 * easeOutCubic(lp);
+            ctx.strokeStyle = `rgba(255,102,0,${lp})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(W * 0.5 - hl, ty + 24);
+            ctx.lineTo(W * 0.5 + hl, ty + 24);
+            ctx.stroke();
+          }
+
+          const sp = smootherstep(7.25, 8.2, t);
+          if (sp > 0.01) {
+            ctx.font = `400 ${Math.round(W * 0.022)}px Consolas, "Courier New", monospace`;
+            ctx.fillStyle = `rgba(210,216,228,${sp * 0.9})`;
+            ctx.fillText("01011000 01001101 01010010  •  XMR PRIVATE CURRENCY", W * 0.5, ty + 46);
+          }
+        }
+
+        const phase =
+          t < 2.05 ? "DESABROCHAR" :
+          t < 3.45 ? "FLOR LARANJA" :
+          t < 6.35 ? "METAMORFOSE 0/1" :
+          "MONERO (XMR)";
+        phaseLabel.textContent = `${t.toFixed(1)}s · ${phase}`;
+      }
+
+      let playing = true, curT = 0, lastTs = performance.now();
+      btnPlay.addEventListener("click", () => {
+        playing = !playing;
+        btnPlay.textContent = playing ? "Pausar" : "Reproduzir";
+        lastTs = performance.now();
+      });
+      btnRestart.addEventListener("click", () => {
+        curT = 0; playing = true; btnPlay.textContent = "Pausar"; lastTs = performance.now();
+      });
+      scrubber.addEventListener("input", () => {
+        curT = parseFloat(scrubber.value);
+        drawBinaryFrame(curT);
+      });
+
+      function loop(now) {
+        const dt = Math.min(0.1, (now - lastTs) / 1000);
+        lastTs = now;
+        if (playing) {
+          curT += dt;
+          if (curT > DURATION + 0.8) curT = 0;
+          scrubber.value = Math.min(curT, DURATION).toFixed(2);
+        }
+        drawBinaryFrame(Math.min(curT, DURATION));
+        requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
